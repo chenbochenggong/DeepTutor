@@ -3,6 +3,11 @@
 The prompt text lives in ``deeptutor/learning/prompts/{en,zh}.yaml`` so the
 capability and API can follow the active UI language. The module-level constants
 remain as the Chinese defaults for older tests/imports.
+
+Provider-aware routing: when the active LLM provider is OmniEdu, prompt_text()
+and the *prompts() functions prefer ``omniedu_*`` YAML paths over the generic
+ones below. This lets OmniEdu's curriculum-grounding / diagnostic-reasoning /
+pedagogical-tutoring abilities flow through DeepTutor without touching callers.
 """
 
 from __future__ import annotations
@@ -17,6 +22,43 @@ from deeptutor.services.config import parse_language
 from deeptutor.services.prompt.language import append_language_directive
 
 _PROMPT_DIR = Path(__file__).with_name("prompts")
+
+# Provider names that should use OmniEdu-specific prompts. Extend this tuple
+# if more education-specialist providers are added later.
+_OMNIEDU_PROVIDER_NAMES = frozenset({"omniedu"})
+
+
+@lru_cache(maxsize=1)
+def _current_provider() -> str | None:
+    """Return the active LLM provider binding, or None if unavailable."""
+    try:
+        from deeptutor.services.config.model_catalog import get_model_catalog_service
+
+        service = get_model_catalog_service()
+        catalog = service.load()
+        profile = service.get_active_profile(catalog, "llm")
+        if profile is None:
+            return None
+        return str(profile.get("binding") or "").strip() or None
+    except Exception:
+        return None
+
+
+def _is_omniedu_provider() -> bool:
+    name = _current_provider()
+    return name in _OMNIEDU_PROVIDER_NAMES
+
+
+def _preferred_paths(path: str, *, omniedu: bool) -> list[str]:
+    """Paths to try, most-specific first.
+
+    ``practice.system`` with OmniEdu -> ["omniedu_practice.system", "practice.system"]
+    ``topic.user``           -> ["omniedu_topic.user", "topic.user"]
+    ``practice.system`` without OmniEdu -> ["practice.system"]
+    """
+    if omniedu:
+        return [f"omniedu_{path}", path]
+    return [path]
 
 
 def _get_nested(data: dict[str, Any], path: str, default: str = "") -> str:
@@ -43,7 +85,13 @@ def get_learning_prompts(language: str = "zh") -> dict[str, Any]:
 
 
 def prompt_text(language: str, path: str, default: str = "") -> str:
-    return _get_nested(get_learning_prompts(language), path, default)
+    prompts = get_learning_prompts(language)
+    omniedu = _is_omniedu_provider()
+    for candidate in _preferred_paths(path, omniedu=omniedu):
+        value = _get_nested(prompts, candidate, default="")
+        if value:
+            return value
+    return default
 
 
 def notebook_generation_prompts(language: str, records_json: str) -> tuple[str, str]:
@@ -89,20 +137,28 @@ def topic_generation_prompts(
     must_cover: list[str] | None = None,
 ) -> tuple[str, str]:
     prompts = get_learning_prompts(language)
-    system_prompt = _get_nested(
-        prompts,
-        "topic.system",
-        "You design coherent mastery-learning routes and return JSON only.",
-    )
-    user_template = _get_nested(
-        prompts,
-        "topic.user",
-        "Design a route for {name}: {goal}. Sources: {sources_json}",
-    )
+    omniedu = _is_omniedu_provider()
+    # OmniEdu prompt takes grade_level / subject as additional hints when the
+    # caller can supply them. The default topic prompt keeps the same contract.
+    system_prompt = ""
+    user_template = ""
+    for sys_path in _preferred_paths("topic.system", omniedu=omniedu):
+        system_prompt = _get_nested(
+            prompts,
+            sys_path,
+            "You design coherent mastery-learning routes and return JSON only.",
+        )
+        if system_prompt != "You design coherent mastery-learning routes and return JSON only.":
+            break
+    for user_path in _preferred_paths("topic.user", omniedu=omniedu):
+        user_template = _get_nested(
+            prompts,
+            user_path,
+            "Design a route for {name}: {goal}. Sources: {sources_json}",
+        )
+        if user_template != "Design a route for {name}: {goal}. Sources: {sources_json}":
+            break
     system_prompt = append_language_directive(system_prompt, parse_language(language))
-    # The cap travels in the prompt as well as being enforced after the fact:
-    # a model told "3-8 modules" will not offer fourteen, so raising the
-    # server-side limit alone would change nothing.
     system_prompt = system_prompt.replace("{module_limit}", str(max(3, int(module_limit or 8))))
     return system_prompt, user_template.format(
         name=name,

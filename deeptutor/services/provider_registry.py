@@ -693,6 +693,18 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         default_api_base="http://localhost:8080/v1",
     ),
     ProviderSpec(
+        name="omniedu",
+        keywords=("omniedu", "omni-edu", "omni_edu", "omni"),
+        env_key="",
+        display_name="OmniEdu (教育模型)",
+        backend="openai_compat",
+        is_local=True,
+        is_direct=True,
+        default_api_base="http://localhost:8686/v1",
+        model_id_families=("omni-edu", "omniedu"),
+        thinking_style="thinking_type",
+    ),
+    ProviderSpec(
         name="lemonade",
         keywords=("lemonade",),
         env_key="LEMONADE_API_KEY",
